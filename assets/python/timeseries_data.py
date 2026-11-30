@@ -1,13 +1,19 @@
-import pandas as pd
-import covid19_data_retrieval as cov19
-import numpy as np
 import json
+import logging
 from datetime import date, timedelta
 
+import h5py
+import numpy as np
+import pandas as pd
 
-# Load data with covid19inference module
-rki = cov19.RKI()
-rki.download_all_available_data()
+from rki_data import load_rki_data
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+)
+
+# Load data
+rki_data = load_rki_data()
 
 # Load population data
 population = pd.read_csv(
@@ -23,14 +29,19 @@ pop_rki_aligned["unbekannt"] = pop_rki_aligned.sum(axis=1) * 0.01  # 1% not know
 pop_rki_aligned["total"] = pop_rki_aligned.sum(axis=1)
 
 
-# Get raw data from retriever
-data_rki = rki.data
+# Get raw data
+data_rki = rki_data
 
-# Last date in dataset
-date = rki.data["date"].max()
-index = pd.date_range(rki.data["date"].min(), rki.data["date"].max())
+# Last date in dataset, and the 16 week window that gets published
+date = rki_data["date"].max()
+end = date.today()
+begin = end - timedelta(days=7 * 16)
 
-data_rki = data_rki.set_index(
+# Keep one extra week so the rolling sum at the window start is complete
+window = data_rki[data_rki["date"] >= pd.Timestamp(begin) - pd.Timedelta(days=6)]
+index = pd.date_range(window["date"].min(), date)
+
+data_rki = window.set_index(
     [
         "IdLandkreis",
         "Altersgruppe",
@@ -44,11 +55,24 @@ data_rki = data_rki.groupby(
         "date",
     ]
 )["confirmed"].sum()
-data_rki = data_rki.groupby(level=[0, 1]).apply(
-    lambda x: x.reset_index(level=[0, 1], drop=True).reindex(index)
+# Add the regions and age groups without cases in the window, otherwise they
+# would vanish from the published index instead of showing up with zero cases.
+pairs = (
+    rki_data[["IdLandkreis", "Altersgruppe"]]
+    .drop_duplicates()
+    .sort_values(["IdLandkreis", "Altersgruppe"])
 )
-data_rki.index = data_rki.index.set_names("date", level=-1)
-data_rki = data_rki.fillna(0)
+data_rki = data_rki.reindex(
+    pd.MultiIndex.from_arrays(
+        [
+            np.repeat(pairs["IdLandkreis"].to_numpy(), len(index)),
+            np.repeat(pairs["Altersgruppe"].to_numpy(), len(index)),
+            np.tile(index.to_numpy(), len(pairs)),
+        ],
+        names=["IdLandkreis", "Altersgruppe", "date"],
+    ),
+    fill_value=0,
+)
 
 cases_7_day_sum = data_rki.rolling(7).sum()
 
@@ -104,7 +128,7 @@ def map_func(a):
     if ags == 2000:
         ags = 2
     # calc incidence per 100000
-    return a / pop_rki_aligned.xs(ags, level="ags")[age_group][0] * 100000
+    return a / pop_rki_aligned.xs(ags, level="ags")[age_group].iloc[0] * 100000
 
 
 data = cases.groupby(["IdLandkreis", "Altersgruppe"], group_keys=False).apply(
@@ -117,20 +141,14 @@ data = data.sort_index()
 
 """ Select last 16 weeks
 """
-end = date.today()
-begin = end - timedelta(days=7 * 16)
-
 data = data.loc[begin:end, :, :]
 
 
 """ write as compressed hdf5
 """
-import h5py
-
 data = data.reset_index()
-data["date"] = data.apply(lambda row: row["date"].timestamp(), axis=1)
-data["IdLandkreis"] = data.apply(lambda row: row["IdLandkreis"], axis=1)
-data["weekly_cases"] = data.apply(lambda row: int(row["weekly_cases"]), axis=1)
+data["date"] = (data["date"] - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
+data["weekly_cases"] = data["weekly_cases"].astype(int)
 
 index = {
     x: dict(zip(map(int, data[x].unique()), range(len(data[x].unique()))))
@@ -151,19 +169,17 @@ incidence = np.full(
 )
 
 
-def get_index(date, IdLandkreis, Altersgruppe):
-    return (
-        index["date"][date],
-        index["IdLandkreis"][IdLandkreis],
-        index["Altersgruppe"][Altersgruppe],
-    )
+def map_index(column, mapping):
+    return data[column].map(mapping).to_numpy(dtype=int)
 
 
-for r in data.iterrows():
-    row = r[1]
-    idx = get_index(row["date"], row["IdLandkreis"], row["Altersgruppe"])
-    cases[idx] = row["weekly_cases"]
-    incidence[idx] = row["inzidenz"]
+rows = (
+    map_index("date", index["date"]),
+    map_index("IdLandkreis", index["IdLandkreis"]),
+    map_index("Altersgruppe", index["Altersgruppe"]),
+)
+cases[rows] = data["weekly_cases"].to_numpy()
+incidence[rows] = data["inzidenz"].to_numpy()
 
 with h5py.File("../data/timeseries_nd.hdf5", "w") as f:
     f.create_dataset(

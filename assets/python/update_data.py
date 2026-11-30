@@ -5,16 +5,21 @@
 # @Created:       2020-10-15 14:08:49
 # @Last Modified: 2021-06-01 10:46:29
 # ------------------------------------------------------------------------------ #
-import ujson
-import pandas as pd
-import covid19_data_retrieval as cov19
+import logging
+
 import numpy as np
+import pandas as pd
+import ujson
+
+from rki_data import load_rki_data
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+)
 
 """ # Load data
 """
-# Load data with cov19npis module
-rki = cov19.RKI()
-rki.download_all_available_data(force_download=True)
+rki_data = load_rki_data()
 
 
 # Load population data
@@ -49,12 +54,13 @@ with open("../data/population_landkreise.json") as json_file:
 
 pop_rki_aligned["unbekannt"] = pop_rki_aligned.sum(axis=1) * 0.01  # 1% not known
 
-# New cases with rolling 7 day sum:
-data_rki = rki.data
+# New cases with rolling 7 day sum. Only the last week is needed, so there is
+# no reason to run the groupby and rolling over the full history.
+date = rki_data["date"].max()
+window = rki_data[rki_data["date"] > date - pd.Timedelta(days=7)]
+index = pd.date_range(window["date"].min(), date)
 
-index = pd.date_range(rki.data["date"].min(), rki.data["date"].max())
-
-data_rki = data_rki.set_index(
+data_rki = window.set_index(
     [
         "IdLandkreis",
         "Altersgruppe",
@@ -68,16 +74,28 @@ data_rki = data_rki.groupby(
         "date",
     ]
 )["confirmed"].sum()
-data_rki = data_rki.groupby(level=[0, 1]).apply(
-    lambda x: x.reset_index(level=[0, 1], drop=True).reindex(index)
+# Add the regions and age groups without cases in the window, otherwise they
+# would vanish from the output instead of showing up with zero cases.
+pairs = (
+    rki_data[["IdLandkreis", "Altersgruppe"]]
+    .drop_duplicates()
+    .sort_values(["IdLandkreis", "Altersgruppe"])
 )
-data_rki.index = data_rki.index.set_names("date", level=-1)
-data_rki = data_rki.fillna(0)
+data_rki = data_rki.reindex(
+    pd.MultiIndex.from_arrays(
+        [
+            np.repeat(pairs["IdLandkreis"].to_numpy(), len(index)),
+            np.repeat(pairs["Altersgruppe"].to_numpy(), len(index)),
+            np.tile(index.to_numpy(), len(pairs)),
+        ],
+        names=["IdLandkreis", "Altersgruppe", "date"],
+    ),
+    fill_value=0,
+)
 
 cases_7_day_sum = data_rki.rolling(7).sum()
 
 # We want to store the LAST number of weekly new cases
-date = rki.data["date"].max()
 data_cases = cases_7_day_sum.xs(date, level="date")
 
 

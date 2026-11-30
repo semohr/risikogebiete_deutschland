@@ -1,7 +1,5 @@
-git+https://github.com/jdehning/covid19_data_retrieval.git
-ujson
-requests
-numpy==1.20.3
-pandas==2.0.0
-h5py
-xarray==0.21.1
+h5py>=3.10,<4
+numpy>=1.26,<3
+pandas>=2.2,<4
+requests>=2.31,<3
+ujson>=5.8,<7
