@@ -55,10 +55,12 @@ with open("../data/population_landkreise.json") as json_file:
 pop_rki_aligned["unbekannt"] = pop_rki_aligned.sum(axis=1) * 0.01  # 1% not known
 
 # New cases with rolling 7 day sum. Only the last week is needed, so there is
-# no reason to run the groupby and rolling over the full history.
+# no reason to run the groupby and rolling over the full history. The dates
+# come from the calendar: RKI publishes no rows for days without reported
+# cases, and a short week would leave the last day without a full sum.
 date = rki_data["date"].max()
-window = rki_data[rki_data["date"] > date - pd.Timedelta(days=7)]
-index = pd.date_range(window["date"].min(), date)
+index = pd.date_range(date - pd.Timedelta(days=6), date)
+window = rki_data[rki_data["date"] >= index[0]]
 
 data_rki = window.set_index(
     [

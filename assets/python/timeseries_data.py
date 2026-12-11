@@ -35,11 +35,16 @@ data_rki = rki_data
 # Last date in dataset, and the 16 week window that gets published
 date = rki_data["date"].max()
 end = date.today()
-begin = end - timedelta(days=7 * 16)
+# Full days only, so the published window does not depend on the time the
+# workflow happens to run at
+begin = (end - timedelta(days=7 * 16)).normalize()
 
-# Keep one extra week so the rolling sum at the window start is complete
-window = data_rki[data_rki["date"] >= pd.Timestamp(begin) - pd.Timedelta(days=6)]
-index = pd.date_range(window["date"].min(), date)
+# Keep one extra week so the rolling sum at the window start is complete. RKI
+# publishes no rows for days without reported cases, so the dates have to come
+# from a calendar range instead of the data; otherwise a gap right before the
+# window would leave the first published days without a full week of history.
+index = pd.date_range(begin - pd.Timedelta(days=6), date)
+window = data_rki[data_rki["date"] >= index[0]]
 
 data_rki = window.set_index(
     [
@@ -74,7 +79,14 @@ data_rki = data_rki.reindex(
     fill_value=0,
 )
 
-cases_7_day_sum = data_rki.rolling(7).sum()
+# The rolling sum has to run per region and age group. Rolling over the whole
+# frame treats every row as one sequence: the first days of a group would mix
+# in the cases of the previous one and the first six rows would stay NaN.
+# groupby().rolling() puts the group keys in front of the index, drop them.
+cases_7_day_sum = data_rki.groupby(
+    level=["IdLandkreis", "Altersgruppe"], group_keys=False
+).rolling(7).sum()
+cases_7_day_sum.index = cases_7_day_sum.index.droplevel([0, 1])
 
 
 """ Some strange exceptions
